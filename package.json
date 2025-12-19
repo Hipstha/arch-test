@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "ci": "concurrently --kill-others-on-fail  -n \"BACK,FRONT\" -c \"blue,green\" \"npm install --prefix arch-back\" \"npm install --prefix arch-front\"",
+    "dev": "concurrently --kill-others-on-fail  -n \"BACK,FRONT\" -c \"blue,green\" \"npm run dev --prefix arch-back\" \"npm run dev --prefix arch-front -- --host\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

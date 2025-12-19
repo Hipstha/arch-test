@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 
@@ -16,8 +17,9 @@ app.get("/", (_req, res) => {
   res.json({ status: "ok"})
 });
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.API_PORT) || 3000;
+const HOST = process.env.API_HOST || 'localhost';
 
 app.listen(PORT, () => {
-  console.log(`API running on http://localhost:${PORT}`);
+  console.log(`API running on http://${HOST}:${PORT}`);
 });
