@@ -1,0 +1,22 @@
+services:
+  backend:
+    build:
+      context: ./arch-back
+      dockerfile: Dockerfile
+      target: runtime
+    environment:
+      NODE_ENV: production
+      API_PORT: 3000
+      API_HOST: 0.0.0.0
+    ports:
+      - "3000:3000"
+
+  frontend:
+    build:
+      context: ./arch-front
+      dockerfile: Dockerfile
+      target: runtime
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend

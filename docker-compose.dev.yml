@@ -1,0 +1,37 @@
+services:
+  backend:
+    image: arch-back-dev
+    working_dir: /app
+    build:
+      context: ./arch-back
+      dockerfile: Dockerfile
+      target: build
+    command: npm run dev
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      API_PORT: 3000
+      API_HOST: 0.0.0.0
+    volumes:
+      - ./arch-back:/app
+      - /app/node_modules
+
+  frontend:
+    image: arch-front-dev
+    working_dir: /app
+    build:
+      context: ./arch-front
+      dockerfile: Dockerfile
+      target: build
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+    ports:
+      - "5173:5173"
+    environment:
+      NODE_ENV: development
+      VITE_API_URL: http://localhost:3000
+    volumes:
+      - ./arch-front:/app
+      - /app/node_modules
+    depends_on:
+      - backend
