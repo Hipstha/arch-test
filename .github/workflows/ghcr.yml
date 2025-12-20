@@ -41,6 +41,7 @@ jobs:
           echo "VPS_HOST OK"
 
   pr-ephemeral:
+    environment: arch-test
     runs-on: ubuntu-latest
 
     if: >
