@@ -1,0 +1,153 @@
+name: PR Staging (preprod)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: pr-staging-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+  APP_NAME: arch-test
+  FRONTEND_NAME: arch-front
+  BACKEND_NAME: arch-back
+
+jobs:
+  deploy:
+    if: |
+      startsWith(github.head_ref, 'feature/') ||
+      startsWith(github.head_ref, 'bugfix/') ||
+      startsWith(github.head_ref, 'documentation/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        if: github.event.action != 'closed'
+        uses: actions/checkout@v4
+
+      # (1) Build & push imágenes (usa tu pipeline existente)
+      - name: Login to GHCR
+        if: github.event.action != 'closed'
+        run: echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u "${{ secrets.GHCR_USER }}" --password-stdin
+
+      - name: Build & push images
+        if: github.event.action != 'closed'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.sha }}
+          APP: <app-name>
+        run: |
+          SHORT_SHA="${SHA::7}"
+          FRONTEND_IMAGE="ghcr.io/${{ secrets.GHCR_USER }}/${APP}-frontend:pr-${PR}-${SHORT_SHA}"
+          BACKEND_IMAGE="ghcr.io/${{ secrets.GHCR_USER }}/${APP}-backend:pr-${PR}-${SHORT_SHA}"
+
+          # Ajusta según tu repo (Dockerfiles o build target)
+          docker build -t "$FRONTEND_IMAGE" -f ./${{FRONTEND_NAME}}/Dockerfile ./${{FRONTEND_NAME}}
+          docker build -t "$BACKEND_IMAGE" -f ./${{BACKEND_NAME}}/Dockerfile ./${{BACKEND_NAME}}
+
+          docker push "$FRONTEND_IMAGE"
+          docker push "$BACKEND_IMAGE"
+
+          echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> $GITHUB_ENV
+          echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> $GITHUB_ENV
+          echo "SHORT_SHA=${SHORT_SHA}" >> $GITHUB_ENV
+
+      # (2) Generar hostname seguro (DNS-safe) desde branch
+      - name: Compute hostname
+        if: github.event.action != 'closed'
+        env:
+          BRANCH: ${{ github.head_ref }}
+          APP: <app-name>
+        run: |
+          # branch slug: letras/números/guiones, max 50 por seguridad
+          SLUG=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9]+#-#g' | sed -E 's#(^-|-$)##g' | cut -c1-50)
+          HOSTNAME="staging-${APP}-${SLUG}.preprod.hipstha.com"
+          STACK="${APP}-pr-${{ github.event.pull_request.number }}"
+
+          echo "SLUG=$SLUG" >> $GITHUB_ENV
+          echo "HOSTNAME=$HOSTNAME" >> $GITHUB_ENV
+          echo "STACK=$STACK" >> $GITHUB_ENV
+
+      # (3) Deploy/update en VPS por SSH
+      - name: Deploy to VPS
+        if: github.event.action != 'closed'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            APP="<app-name>"
+            PR="${{ github.event.pull_request.number }}"
+            STACK="${{ env.STACK }}"
+            HOSTNAME="${{ env.HOSTNAME }}"
+            FRONTEND_IMAGE="${{ env.FRONTEND_IMAGE }}"
+            BACKEND_IMAGE="${{ env.BACKEND_IMAGE }}"
+
+            mkdir -p ~/apps/${APP}/pr-${PR}
+            cd ~/apps/${APP}/pr-${PR}
+
+            cat > .env <<EOF
+            STACK=${STACK}
+            HOSTNAME=${HOSTNAME}
+            FRONTEND_IMAGE=${FRONTEND_IMAGE}
+            BACKEND_IMAGE=${BACKEND_IMAGE}
+            EOF
+
+            cat > docker-compose.yml <<'EOF'
+            services:
+              frontend:
+                image: ${FRONTEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-ui.rule=Host(`${HOSTNAME}`)"
+                  - "traefik.http.routers.${STACK}-ui.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-ui.tls.certresolver=le"
+                  - "traefik.http.services.${STACK}-ui.loadbalancer.server.port=3000"
+
+              backend:
+                image: ${BACKEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-api.rule=Host(`${HOSTNAME}`) && PathPrefix(`/api`)"
+                  - "traefik.http.routers.${STACK}-api.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-api.tls.certresolver=le"
+                  - "traefik.http.services.${STACK}-api.loadbalancer.server.port=4000"
+
+            networks:
+              proxy:
+                external: true
+            EOF
+
+            # Pull & up
+            docker compose --env-file .env pull
+            docker compose --env-file .env up -d
+
+      # (4) Destroy en VPS cuando cierras el PR
+      - name: Destroy on PR close
+        if: github.event.action == 'closed'
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            APP="<app-name>"
+            PR="${{ github.event.pull_request.number }}"
+            DIR=~/apps/${APP}/pr-${PR}
+            if [ -d "$DIR" ]; then
+              cd "$DIR"
+              docker compose down --remove-orphans || true
+              cd ~
+              rm -rf "$DIR"
+            fi
+            docker image prune -af || true
