@@ -15,6 +15,8 @@ env:
   REGISTRY: ghcr.io
   OWNER: ${{ github.repository_owner }}
   APP_NAME: arch-test
+  FRONTEND_NAME: arch-front
+  BACKEND_NAME: arch-back
 
 jobs:
   build-and-push:
@@ -58,8 +60,8 @@ jobs:
       - name: Build & push FRONTEND
         uses: docker/build-push-action@v6
         with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
+          context: ./${{ FRONT_NAME }}
+          file: ./${{ FRONT_NAME }}/Dockerfile
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${{ steps.meta.outputs.tag }}
@@ -67,8 +69,8 @@ jobs:
       - name: Build & push BACKEND
         uses: docker/build-push-action@v6
         with:
-          context: ./backend
-          file: ./backend/Dockerfile
+          context: ./${{ BACKEND_NAME }}
+          file: ./${{ BACKEND_NAME }}/Dockerfile
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
