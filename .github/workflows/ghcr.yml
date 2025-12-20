@@ -130,7 +130,6 @@ jobs:
         if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.0.3
         env:
-          # Variables disponibles en el runner (se usarán para exportarlas por envs)
           APP_NAME: ${{ env.APP_NAME }}
           FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
           BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
@@ -139,10 +138,7 @@ jobs:
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
           port: 22
-
-          # Variables que appleboy exporta dentro de la sesión SSH remota
           envs: APP_NAME,FRONTEND_IMAGE,BACKEND_IMAGE
-
           script: |
             set -euo pipefail
 
@@ -194,6 +190,49 @@ jobs:
 
             docker compose pull
             docker compose up -d
+
+      - name: Update PR description with staging URL
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.ctx.outputs.pr }}
+          HOSTNAME: ${{ steps.ctx.outputs.hostname }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${PR_NUMBER:-}" ] || [ -z "${HOSTNAME:-}" ]; then
+            echo "PR_NUMBER o HOSTNAME vacío; no se edita el PR."
+            exit 0
+          fi
+
+          URL="https://${HOSTNAME}"
+          MARKER="<!-- EPHEMERAL_STAGING_URL -->"
+
+          CURRENT_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)"
+
+          export CURRENT_BODY URL MARKER
+
+          NEW_BODY="$(python3 - <<'PY'
+          import os, re
+
+          body = os.environ.get("CURRENT_BODY", "")
+          url = os.environ["URL"]
+          marker = os.environ["MARKER"]
+
+          pattern = re.compile(rf"{re.escape(marker)}.*?{re.escape(marker)}", re.S)
+          replacement = f"{marker}\nEphemeral staging environment: {url}\n{marker}"
+
+          if pattern.search(body):
+              print(pattern.sub(replacement, body))
+          else:
+              if body and not body.endswith("\n"):
+                  body += "\n"
+              print(f"{body}\n{replacement}\n")
+          PY
+          )"
+
+                    gh pr edit "$PR_NUMBER" --body "$NEW_BODY"
 
       - name: Destroy on PR close
         if: github.event_name == 'pull_request' && github.event.action == 'closed'
