@@ -2,15 +2,11 @@ name: PR Ephemeral Environment (Build, Deploy, Destroy)
 
 on:
   pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - closed
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 concurrency:
-  group: "pr-ephemeral-${{ github.event.pull_request.number || github.ref_name }}"
+  group: pr-ephemeral-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -28,26 +24,22 @@ jobs:
     name: deploy
     environment: arch-test
     runs-on: ubuntu-latest
-    if: >-
+
+    if: >
       github.event_name == 'workflow_dispatch' ||
-      (
-        github.event_name == 'pull_request' &&
-        (
-          github.event.action == 'closed' ||
-          startsWith(github.head_ref, 'feature/') ||
-          startsWith(github.head_ref, 'bugfix/') ||
-          startsWith(github.head_ref, 'documentation/')
-        )
-      )
+      (github.event_name == 'pull_request' && (
+        github.event.action == 'closed' ||
+        startsWith(github.head_ref, 'feature/') ||
+        startsWith(github.head_ref, 'bugfix/') ||
+        startsWith(github.head_ref, 'documentation/')
+      ))
 
     steps:
       - name: Debug context
-        shell: bash
         run: |
           echo "event=$GITHUB_EVENT_NAME"
           echo "action=${{ github.event.action }}"
           echo "ref=$GITHUB_REF"
-          echo "ref_name=$GITHUB_REF_NAME"
           echo "head_ref=${{ github.head_ref }}"
           echo "actor=$GITHUB_ACTOR"
 
@@ -68,7 +60,7 @@ jobs:
             PR="${{ github.event.pull_request.number }}"
           else
             BRANCH="${{ github.ref_name }}"
-            PR="$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)"
+            PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)
             if [ -z "${PR:-}" ]; then
               echo "No open PR found for branch '$BRANCH'"
               exit 0
@@ -85,7 +77,6 @@ jobs:
       - name: Normalize owner
         id: owner
         if: github.event.action != 'closed'
-        shell: bash
         run: |
           echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
@@ -94,8 +85,8 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: "${{ github.actor }}"
-          password: "${{ secrets.GITHUB_TOKEN }}"
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & push images
         if: github.event.action != 'closed'
@@ -119,7 +110,6 @@ jobs:
 
       - name: Verify VPS_HOST
         if: github.event.action != 'closed'
-        shell: bash
         run: |
           if [ -z "${{ secrets.VPS_HOST }}" ]; then
             echo "VPS_HOST está vacío"
@@ -131,14 +121,14 @@ jobs:
         if: github.event.action != 'closed'
         uses: appleboy/ssh-action@v1.0.3
         env:
-          FRONTEND_IMAGE: "${{ env.FRONTEND_IMAGE }}"
-          BACKEND_IMAGE: "${{ env.BACKEND_IMAGE }}"
+          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
+          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
         with:
-          host: "${{ secrets.VPS_HOST }}"
-          username: "deploy"
-          key: "${{ secrets.VPS_SSH_KEY }}"
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
           port: 22
-          envs: "FRONTEND_IMAGE,BACKEND_IMAGE"
+          envs: FRONTEND_IMAGE,BACKEND_IMAGE
           script: |
             set -euo pipefail
 
@@ -150,47 +140,44 @@ jobs:
             mkdir -p ~/apps/${APP}/pr-${PR}
             cd ~/apps/${APP}/pr-${PR}
 
-            echo "FRONTEND_IMAGE length: ${#FRONTEND_IMAGE}"
-            echo "BACKEND_IMAGE length: ${#BACKEND_IMAGE}"
-
             if [ -z "${FRONTEND_IMAGE:-}" ] || [ -z "${BACKEND_IMAGE:-}" ]; then
               echo "ERROR: imágenes vacías"
               exit 1
             fi
 
             cat > .env <<EOF
-STACK=${STACK}
-HOSTNAME=${HOSTNAME}
-FRONTEND_IMAGE=${FRONTEND_IMAGE}
-BACKEND_IMAGE=${BACKEND_IMAGE}
-EOF
+            STACK=${STACK}
+            HOSTNAME=${HOSTNAME}
+            FRONTEND_IMAGE=${FRONTEND_IMAGE}
+            BACKEND_IMAGE=${BACKEND_IMAGE}
+            EOF
 
             cat > docker-compose.yml <<'EOF'
-services:
-  frontend:
-    image: ${FRONTEND_IMAGE}
-    networks: [proxy]
-    restart: unless-stopped
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.${STACK}-ui.rule=Host(`${HOSTNAME}`)"
-      - "traefik.http.routers.${STACK}-ui.entrypoints=websecure"
-      - "traefik.http.routers.${STACK}-ui.tls.certresolver=le"
+            services:
+              frontend:
+                image: ${FRONTEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-ui.rule=Host(`${HOSTNAME}`)"
+                  - "traefik.http.routers.${STACK}-ui.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-ui.tls.certresolver=le"
 
-  backend:
-    image: ${BACKEND_IMAGE}
-    networks: [proxy]
-    restart: unless-stopped
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.${STACK}-api.rule=Host(`${HOSTNAME}`) && PathPrefix(`/api`)"
-      - "traefik.http.routers.${STACK}-api.entrypoints=websecure"
-      - "traefik.http.routers.${STACK}-api.tls.certresolver=le"
+              backend:
+                image: ${BACKEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-api.rule=Host(`${HOSTNAME}`) && PathPrefix(`/api`)"
+                  - "traefik.http.routers.${STACK}-api.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-api.tls.certresolver=le"
 
-networks:
-  proxy:
-    external: true
-EOF
+            networks:
+              proxy:
+                external: true
+            EOF
 
             docker compose pull
             docker compose up -d
@@ -199,19 +186,16 @@ EOF
         if: github.event_name == 'pull_request' && github.event.action == 'closed'
         uses: appleboy/ssh-action@v1.0.3
         with:
-          host: "${{ secrets.VPS_HOST }}"
-          username: "deploy"
-          key: "${{ secrets.VPS_SSH_KEY }}"
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
           port: 22
           script: |
             set -euo pipefail
-
             DIR=~/apps/${APP_NAME}/pr-${{ github.event.pull_request.number }}
 
             if [ -d "$DIR" ]; then
               cd "$DIR"
               docker compose down --remove-orphans || true
               rm -rf "$DIR"
-            else
-              echo "Directory not found: $DIR"
             fi
