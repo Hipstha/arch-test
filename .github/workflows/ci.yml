@@ -21,7 +21,7 @@ jobs:
     # Para push: github.ref_name ya viene filtrado por on.push.branches
     if: >
       github.event_name == 'push' ||
-      startsWith(github.head_ref, 'features/') ||
+      startsWith(github.head_ref, 'feature/') ||
       startsWith(github.head_ref, 'bugifx/') ||
       startsWith(github.head_ref, 'documentation/')
 
