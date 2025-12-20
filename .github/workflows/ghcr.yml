@@ -28,10 +28,17 @@ env:
 
 jobs:
   deploy:
-      environment: arch-test
-      runs-on: ubuntu-latest
-      steps:
-        - run: echo "ok"
+    environment: arch-test
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ok"
+      - name: Check VPS_HOST
+        run: |
+          if [ -z "${{ secrets.VPS_HOST }}" ]; then
+            echo "VPS_HOST está vacío"
+            exit 1
+          fi
+          echo "VPS_HOST OK"
 
   pr-ephemeral:
     runs-on: ubuntu-latest
