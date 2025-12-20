@@ -35,7 +35,10 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Installing dependencies
+      - name: Installing root dependencies
+        run: npm install
+
+      - name: Installing projects dependencies
         run: npm run ci
 
       - name: Prettier check front end
