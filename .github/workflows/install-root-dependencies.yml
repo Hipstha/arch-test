@@ -2,25 +2,15 @@ name: CI
 
 on:
   push:
-    # Se ejecuta en pushes directos a estas ramas (útil para validar antes del PR)
     branches:
       - "feature/**"
       - "bugifx/**"
       - "documentation/**"
 
 jobs:
-  quality-gates:
-    name: Quality gates
+  install:
+    name: Installing root dependencies
     runs-on: ubuntu-latest
-
-    # Para PR: filtra por rama origen (head_ref)
-    # Para push: github.ref_name ya viene filtrado por on.push.branches
-    if: >
-      github.event_name == 'push' ||
-      startsWith(github.head_ref, 'feature/') ||
-      startsWith(github.head_ref, 'bugifx/') ||
-      startsWith(github.head_ref, 'documentation/')
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,27 +21,89 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Installing root dependencies
-        run: npm install
+      # Recomendado en CI: determinístico
+      - name: Install
+        run: npm ci
 
+      # Si tu script "ci" instala deps de arch-back y arch-front,
+      # corre aquí para que todo el resto asuma deps listas.
       - name: Installing projects dependencies
         run: npm run ci
 
-      - name: Prettier check front end
-        run: npm run prettier:front
+  prettier-front:
+    name: Prettier check front end
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run prettier:front:check
 
-      - name: Prettier check back end
-        run: npm run prettier:back
+  prettier-back:
+    name: Prettier check back end
+    runs-on: ubuntu-latest
+    needs: install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run prettier:back:check
 
-      - name: Linting check front end
-        run: npm run lint:front
+  lint-front:
+    name: Linting check front end
+    runs-on: ubuntu-latest
+    needs: [prettier-front, prettier-back]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint:front
 
-      - name: Linting check back end
-        run: npm run lint:back
+  lint-back:
+    name: Linting check back end
+    runs-on: ubuntu-latest
+    needs: [prettier-front, prettier-back]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint:back
 
-      - name: Typescript check front end
-        run: npm run typecheck:front
+  typecheck-front:
+    name: Typescript check front end
+    runs-on: ubuntu-latest
+    needs: [lint-front, lint-back]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck:front
 
-      - name: Typescript check back end
-        run: npm run typecheck:back
-
+  typecheck-back:
+    name: Typescript check back end
+    runs-on: ubuntu-latest
+    needs: [lint-front, lint-back]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck:back
