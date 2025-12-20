@@ -27,6 +27,12 @@ env:
   BACKEND_NAME: arch-back
 
 jobs:
+  deploy:
+      environment: arch-test
+      runs-on: ubuntu-latest
+      steps:
+        - run: echo "ok"
+
   pr-ephemeral:
     runs-on: ubuntu-latest
 
