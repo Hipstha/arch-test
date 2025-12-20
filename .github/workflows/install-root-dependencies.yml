@@ -1,4 +1,4 @@
-name: CI
+name: Install root dependencies
 
 on:
   pull_request:
