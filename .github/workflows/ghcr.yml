@@ -90,8 +90,8 @@ jobs:
       - name: Build & push FRONTEND
         uses: docker/build-push-action@v6
         with:
-          context: ./${{ FRONTEND_NAME }}
-          file: ./${{ FRONTEND_NAME }}/Dockerfile
+          context: ./${{ env.FRONTEND_NAME }}
+          file: ./${{ env.FRONTEND_NAME }}/Dockerfile
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${{ steps.meta.outputs.tag }}
@@ -99,8 +99,8 @@ jobs:
       - name: Build & push BACKEND
         uses: docker/build-push-action@v6
         with:
-          context: ./${{ BACKEND_NAME }}
-          file: ./${{ BACKEND_NAME }}/Dockerfile
+          context: ./${{ env.BACKEND_NAME }}
+          file: ./${{ env.BACKEND_NAME }}/Dockerfile
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
