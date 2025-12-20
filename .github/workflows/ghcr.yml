@@ -6,7 +6,7 @@ on:
   push:
     branches:
       - "feature/**"
-      - "bugifx/**"
+      - "bugfix/**"
       - "documentation/**"
 
 concurrency:
@@ -27,20 +27,8 @@ env:
   BACKEND_NAME: arch-back
 
 jobs:
-  deploy:
-    environment: arch-test
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "ok"
-      - name: Check VPS_HOST
-        run: |
-          if [ -z "${{ secrets.VPS_HOST }}" ]; then
-            echo "VPS_HOST está vacío"
-            exit 1
-          fi
-          echo "VPS_HOST OK"
-
   pr-ephemeral:
+    name: deploy
     environment: arch-test
     runs-on: ubuntu-latest
 
@@ -48,16 +36,28 @@ jobs:
       (github.event_name == 'pull_request' && (
         github.event.action == 'closed' ||
         startsWith(github.head_ref, 'feature/') ||
-        startsWith(github.head_ref, 'bugifx/') ||
+        startsWith(github.head_ref, 'bugfix/') ||
         startsWith(github.head_ref, 'documentation/')
       )) ||
       (github.event_name == 'push' && (
         startsWith(github.ref_name, 'feature/') ||
-        startsWith(github.ref_name, 'bugifx/') ||
+        startsWith(github.ref_name, 'bugfix/') ||
         startsWith(github.ref_name, 'documentation/')
       ))
 
     steps:
+      # --------------------------------------------------
+      # Debug de contexto (no imprime secretos)
+      # --------------------------------------------------
+      - name: Debug context
+        run: |
+          echo "event=$GITHUB_EVENT_NAME"
+          echo "action=${{ github.event.action }}"
+          echo "ref=$GITHUB_REF"
+          echo "ref_name=$GITHUB_REF_NAME"
+          echo "head_ref=${{ github.head_ref }}"
+          echo "actor=$GITHUB_ACTOR"
+
       # --------------------------------------------------
       # Checkout (solo si no es destroy)
       # --------------------------------------------------
@@ -85,7 +85,11 @@ jobs:
             fi
           fi
 
-          SLUG=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9]+#-#g' | sed -E 's#(^-|-$)##g' | cut -c1-50)
+          SLUG=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' \
+            | sed -E 's#[^a-z0-9]+#-#g' \
+            | sed -E 's#(^-|-$)##g' \
+            | cut -c1-50)
+
           STACK="${{ env.APP_NAME }}-pr-${PR}"
           HOSTNAME="staging-${{ env.APP_NAME }}-pr-${PR}.preprod.hipstha.com"
 
@@ -119,6 +123,8 @@ jobs:
         if: github.event.action != 'closed'
         shell: bash
         run: |
+          set -euo pipefail
+
           SHORT_SHA="${GITHUB_SHA::7}"
           TAG="pr-${{ steps.ctx.outputs.pr }}-${SHORT_SHA}"
 
@@ -135,27 +141,34 @@ jobs:
           echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> $GITHUB_ENV
 
       # --------------------------------------------------
-      # Deploy a VPS
+      # Verificación de secretos
       # --------------------------------------------------
       - name: Debug VPS_HOST
+        if: github.event.action != 'closed'
         run: |
           if [ -z "${{ secrets.VPS_HOST }}" ]; then
             echo "VPS_HOST está vacío"
             exit 1
           else
-            echo "VPS_HOST definido correctamente"
+            echo "VPS_HOST OK"
           fi
 
-
+      # --------------------------------------------------
+      # Deploy a VPS
+      # --------------------------------------------------
       - name: Deploy to VPS
         if: github.event.action != 'closed'
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
+          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
-            set -e
+            set -euo pipefail
+
             APP="${{ env.APP_NAME }}"
             PR="${{ steps.ctx.outputs.pr }}"
             STACK="${{ steps.ctx.outputs.stack }}"
@@ -164,6 +177,15 @@ jobs:
             mkdir -p ~/apps/${APP}/pr-${PR}
             cd ~/apps/${APP}/pr-${PR}
 
+            # Falla rápido si algo viene vacío
+            if [ -z "${FRONTEND_IMAGE}" ] || [ -z "${BACKEND_IMAGE}" ]; then
+              echo "ERROR: FRONTEND_IMAGE/BACKEND_IMAGE vacíos"
+              echo "FRONTEND_IMAGE='${FRONTEND_IMAGE}'"
+              echo "BACKEND_IMAGE='${BACKEND_IMAGE}'"
+              exit 1
+            fi
+
+            # .env SIN indentación (clave para que compose lo lea)
             cat > .env <<EOF
             STACK=${STACK}
             HOSTNAME=${HOSTNAME}
@@ -171,7 +193,8 @@ jobs:
             BACKEND_IMAGE=${BACKEND_IMAGE}
             EOF
 
-            cat > docker-compose.yml <<'EOF'
+                        # Compose con variables (se resuelven desde .env)
+                        cat > docker-compose.yml <<'EOF'
             services:
               frontend:
                 image: ${FRONTEND_IMAGE}
@@ -212,6 +235,7 @@ jobs:
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
+            set -euo pipefail
             APP="${{ env.APP_NAME }}"
             PR="${{ github.event.pull_request.number }}"
             DIR=~/apps/${APP}/pr-${PR}
