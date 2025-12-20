@@ -1,19 +1,17 @@
-name: Build & Push Docker images to GHCR
+name: PR Ephemeral Environment (Build, Deploy, Destroy)
 
-"on":
+on:
   pull_request:
-    branches: 
-      - "main"
-      - "feature/**"
-      - "bugifx/**"
-      - "documentation/**"
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
   push:
-    branches: 
-      - "main"
+    branches:
       - "feature/**"
       - "bugifx/**"
       - "documentation/**"
+
+concurrency:
+  group: pr-ephemeral-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,171 +20,270 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  GH_TOKEN: ${{ github.token }}
   OWNER: ${{ github.repository_owner }}
   APP_NAME: arch-test
   FRONTEND_NAME: arch-front
   BACKEND_NAME: arch-back
 
 jobs:
-  build-and-push:
+  deploy:
+      environment: arch-test
+      runs-on: ubuntu-latest
+      steps:
+        - run: echo "ok"
+
+  pr-ephemeral:
     runs-on: ubuntu-latest
 
     if: >
-      github.event_name == 'push' ||
       (github.event_name == 'pull_request' && (
+        github.event.action == 'closed' ||
         startsWith(github.head_ref, 'feature/') ||
         startsWith(github.head_ref, 'bugifx/') ||
         startsWith(github.head_ref, 'documentation/')
+      )) ||
+      (github.event_name == 'push' && (
+        startsWith(github.ref_name, 'feature/') ||
+        startsWith(github.ref_name, 'bugifx/') ||
+        startsWith(github.ref_name, 'documentation/')
       ))
 
     steps:
+      # --------------------------------------------------
+      # Checkout (solo si no es destroy)
+      # --------------------------------------------------
       - name: Checkout
+        if: github.event.action != 'closed'
         uses: actions/checkout@v4
 
-      - name: Normalize image owner to lowercase
+      # --------------------------------------------------
+      # Resolver contexto: branch + PR number
+      # --------------------------------------------------
+      - name: Resolve PR context
+        id: ctx
+        if: github.event.action != 'closed'
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BRANCH="${{ github.head_ref }}"
+            PR="${{ github.event.pull_request.number }}"
+          else
+            BRANCH="${{ github.ref_name }}"
+            PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number')
+            if [ -z "$PR" ]; then
+              echo "No open PR for branch $BRANCH. Skipping."
+              exit 0
+            fi
+          fi
+
+          SLUG=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9]+#-#g' | sed -E 's#(^-|-$)##g' | cut -c1-50)
+          STACK="${{ env.APP_NAME }}-pr-${PR}"
+          HOSTNAME="staging-${{ env.APP_NAME }}-pr-${PR}.preprod.hipstha.com"
+
+          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
+          echo "pr=$PR" >> $GITHUB_OUTPUT
+          echo "slug=$SLUG" >> $GITHUB_OUTPUT
+          echo "stack=$STACK" >> $GITHUB_OUTPUT
+          echo "hostname=$HOSTNAME" >> $GITHUB_OUTPUT
+
+      # --------------------------------------------------
+      # Login GHCR
+      # --------------------------------------------------
+      - name: Normalize owner
+        if: github.event.action != 'closed'
         id: owner
         run: |
           echo "owner=$(echo '${{ env.OWNER }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
       - name: Login to GHCR
+        if: github.event.action != 'closed'
         uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute tags
-        id: meta
+      # --------------------------------------------------
+      # Build & Push imágenes
+      # --------------------------------------------------
+      - name: Build & push images
+        if: github.event.action != 'closed'
+        shell: bash
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="pr-${{ steps.ctx.outputs.pr }}-${SHORT_SHA}"
 
-          # PR => pr-<PR_NUMBER>-<SHORT_SHA>
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            PR_NUMBER="${{ github.event.pull_request.number }}"
-            TAG="pr-${PR_NUMBER}-${SHORT_SHA}"
+          FRONTEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${TAG}"
+          BACKEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${TAG}"
 
-          # merge/push a main => preprod-<SHORT_SHA>
-          elif [ "${{ github.ref_name }}" = "main" ]; then
-            TAG="preprod-${SHORT_SHA}"
+          docker build -t "$FRONTEND_IMAGE" -f ./${{ env.FRONTEND_NAME }}/Dockerfile ./${{ env.FRONTEND_NAME }}
+          docker build -t "$BACKEND_IMAGE" -f ./${{ env.BACKEND_NAME }}/Dockerfile ./${{ env.BACKEND_NAME }}
 
-          # push directo a feature/bugifx/documentation:
-          # Aquí no existe PR_NUMBER, así que hay que decidir un tag alternativo.
-          # (lo dejo estable y útil para debugging)
+          docker push "$FRONTEND_IMAGE"
+          docker push "$BACKEND_IMAGE"
+
+          echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> $GITHUB_ENV
+          echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> $GITHUB_ENV
+
+      # --------------------------------------------------
+      # Deploy a VPS
+      # --------------------------------------------------
+      - name: Debug VPS_HOST
+        run: |
+          if [ -z "${{ secrets.VPS_HOST }}" ]; then
+            echo "VPS_HOST está vacío"
+            exit 1
           else
-            BRANCH="${{ github.ref_name }}"
-            # sanitiza: reemplaza / por -
-            SAFE_BRANCH="${BRANCH//\//-}"
-            TAG="branch-${SAFE_BRANCH}-${SHORT_SHA}"
+            echo "VPS_HOST definido correctamente"
           fi
 
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
 
-      - name: Build & push FRONTEND
-        uses: docker/build-push-action@v6
+      - name: Deploy to VPS
+        if: github.event.action != 'closed'
+        uses: appleboy/ssh-action@v1.0.3
         with:
-          context: ./${{ env.FRONTEND_NAME }}
-          file: ./${{ env.FRONTEND_NAME }}/Dockerfile
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${{ steps.meta.outputs.tag }}
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            APP="${{ env.APP_NAME }}"
+            PR="${{ steps.ctx.outputs.pr }}"
+            STACK="${{ steps.ctx.outputs.stack }}"
+            HOSTNAME="${{ steps.ctx.outputs.hostname }}"
 
-      - name: Build & push BACKEND
-        uses: docker/build-push-action@v6
+            mkdir -p ~/apps/${APP}/pr-${PR}
+            cd ~/apps/${APP}/pr-${PR}
+
+            cat > .env <<EOF
+            STACK=${STACK}
+            HOSTNAME=${HOSTNAME}
+            FRONTEND_IMAGE=${FRONTEND_IMAGE}
+            BACKEND_IMAGE=${BACKEND_IMAGE}
+            EOF
+
+            cat > docker-compose.yml <<'EOF'
+            services:
+              frontend:
+                image: ${FRONTEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-ui.rule=Host(`${HOSTNAME}`)"
+                  - "traefik.http.routers.${STACK}-ui.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-ui.tls.certresolver=le"
+
+              backend:
+                image: ${BACKEND_IMAGE}
+                networks: [proxy]
+                restart: unless-stopped
+                labels:
+                  - "traefik.enable=true"
+                  - "traefik.http.routers.${STACK}-api.rule=Host(`${HOSTNAME}`) && PathPrefix(`/api`)"
+                  - "traefik.http.routers.${STACK}-api.entrypoints=websecure"
+                  - "traefik.http.routers.${STACK}-api.tls.certresolver=le"
+
+            networks:
+              proxy:
+                external: true
+            EOF
+
+            docker compose pull
+            docker compose up -d
+
+      # --------------------------------------------------
+      # Destroy ambiente al cerrar PR
+      # --------------------------------------------------
+      - name: Destroy environment on PR close
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
+        uses: appleboy/ssh-action@v1.0.3
         with:
-          context: ./${{ env.BACKEND_NAME }}
-          file: ./${{ env.BACKEND_NAME }}/Dockerfile
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
+          host: ${{ secrets.VPS_HOST }}
+          username: deploy
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            APP="${{ env.APP_NAME }}"
+            PR="${{ github.event.pull_request.number }}"
+            DIR=~/apps/${APP}/pr-${PR}
 
-      - name: Update PR description with ephemeral URL (PR + push)
+            if [ -d "$DIR" ]; then
+              cd "$DIR"
+              docker compose down --remove-orphans || true
+              cd ~
+              rm -rf "$DIR"
+            fi
+
+      # --------------------------------------------------
+      # Borrar imágenes GHCR del PR
+      # --------------------------------------------------
+      - name: Delete GHCR images for closed PR
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
         uses: actions/github-script@v7
-        if: >
-          github.event_name == 'pull_request' ||
-          (github.event_name == 'push' && (
-            startsWith(github.ref_name, 'feature/') ||
-            startsWith(github.ref_name, 'bugifx/') ||
-            startsWith(github.ref_name, 'documentation/')
-          ))
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const owner = context.repo.owner.toLowerCase();
+            const pr = context.payload.pull_request.number;
+            const app = process.env.APP_NAME;
+
+            const images = [`${app}-frontend`, `${app}-backend`];
+
+            for (const image of images) {
+              const { data: versions } =
+                await github.rest.packages.getAllPackageVersionsForPackageOwnedByUser({
+                  package_type: "container",
+                  package_name: image,
+                  username: owner,
+                  per_page: 100
+                });
+
+              for (const v of versions) {
+                const tags = v.metadata?.container?.tags || [];
+                if (tags.some(t => t.startsWith(`pr-${pr}-`))) {
+                  await github.rest.packages.deletePackageVersionForUser({
+                    package_type: "container",
+                    package_name: image,
+                    username: owner,
+                    package_version_id: v.id
+                  });
+                }
+              }
+            }
+
+      # --------------------------------------------------
+      # Marcar PR como destruido
+      # --------------------------------------------------
+      - name: Update PR description (destroyed)
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
+        uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const pull_number = context.payload.pull_request.number;
 
             const start = "<!-- EPHEMERAL_ENV_START -->";
             const end = "<!-- EPHEMERAL_ENV_END -->";
 
-            // 1) Resolver branch según evento
-            const branch =
-              context.eventName === "pull_request"
-                ? context.payload.pull_request.head.ref
-                : context.ref.replace("refs/heads/", ""); // push
-
-            const safeBranch = branch.replace(/\//g, "-");
-
-            // 2) Resolver PR number
-            let pull_number;
-            if (context.eventName === "pull_request") {
-              pull_number = context.payload.pull_request.number;
-            } else {
-              // Busca PR abierto cuyo head sea "<owner>:<branch>"
-              const head = `${owner}:${branch}`;
-              const { data: prs } = await github.rest.pulls.list({
-                owner,
-                repo,
-                state: "open",
-                head,
-                per_page: 1
-              });
-
-              if (!prs.length) {
-                core.info(`No open PR found for head ${head}. Skipping.`);
-                return;
-              }
-              pull_number = prs[0].number;
-            }
-
-            // 3) Construir URL (ajusta aquí tu convención)
-            const appName = process.env.APP_NAME; // viene de env:
-            const url = `https://staging-${appName}-pr-${pull_number}.preprod.hipstha.com`;
-
-            // 4) Tag de imagen del build (ya lo calculaste en steps.meta)
-            const imageTag = "${{ steps.meta.outputs.tag }}";
-
-            // 5) Crear bloque a insertar/actualizar
             const block = [
               start,
               "",
               "### Ephemeral environment",
-              `- URL: ${url}`,
-              `- Image tag: \`${imageTag}\``,
-              `- Branch: \`${branch}\``,
+              "🧹 **Destroyed (PR closed)**",
               "",
               end
             ].join("\n");
 
-            // 6) Leer body actual y reemplazar SOLO el bloque
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
             const body = pr.body || "";
 
-            const startIdx = body.indexOf(start);
-            const endIdx = body.indexOf(end);
+            const s = body.indexOf(start);
+            const e = body.indexOf(end);
 
-            let newBody;
-            if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-              newBody = body.slice(0, startIdx) + block + body.slice(endIdx + end.length);
-            } else {
-              // si no existían marcadores, lo agrega al final
-              newBody = (body.trim() ? body.trim() + "\n\n" : "") + block + "\n";
+            if (s !== -1 && e !== -1 && e > s) {
+              const newBody = body.slice(0, s) + block + body.slice(e + end.length);
+              await github.rest.pulls.update({ owner, repo, pull_number, body: newBody });
             }
-
-            await github.rest.pulls.update({ owner, repo, pull_number, body: newBody });
-            core.info(`Updated PR #${pull_number} with URL: ${url}`);
