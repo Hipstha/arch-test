@@ -19,7 +19,8 @@
     "docker:dev:down": "docker compose -f docker-compose.dev.yml down -v",
     "docker:prod": "docker compose -f docker-compose.prod.yml up --build",
     "docker:prod:down": "docker compose -f docker-compose.prod.yml down -v",
-    "docker:full:clean": "docker system prune -a --volumes"
+    "docker:full:clean": "docker system prune -a --volumes",
+    "docker:build": "docker compose -f docker-compose.prod.yml build"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
