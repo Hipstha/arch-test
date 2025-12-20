@@ -56,32 +56,41 @@ jobs:
         run: |
           set -euo pipefail
 
+          SKIP="false"
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             PR="${{ github.event.pull_request.number }}"
           else
             BRANCH="${{ github.ref_name }}"
             PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)
             if [ -z "${PR:-}" ]; then
-              echo "No open PR found for branch '$BRANCH'"
-              exit 0
+              echo "No open PR found for branch '$BRANCH' (workflow_dispatch). Skipping build/deploy."
+              SKIP="true"
+              PR=""
             fi
           fi
 
-          STACK="${APP_NAME}-pr-${PR}"
-          HOSTNAME="staging-${APP_NAME}-pr-${PR}.preprod.hipstha.com"
+          if [ "$SKIP" = "false" ]; then
+            STACK="${APP_NAME}-pr-${PR}"
+            HOSTNAME="staging-${APP_NAME}-pr-${PR}.preprod.hipstha.com"
+          else
+            STACK=""
+            HOSTNAME=""
+          fi
 
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
           echo "stack=$STACK" >> "$GITHUB_OUTPUT"
           echo "hostname=$HOSTNAME" >> "$GITHUB_OUTPUT"
 
       - name: Normalize owner
         id: owner
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         run: |
           echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Login to GHCR
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -89,7 +98,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & push images
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -109,7 +118,7 @@ jobs:
           docker push "$BACKEND_IMAGE"
 
       - name: Verify VPS_HOST
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         run: |
           if [ -z "${{ secrets.VPS_HOST }}" ]; then
             echo "VPS_HOST está vacío"
@@ -118,9 +127,11 @@ jobs:
           echo "VPS_HOST OK"
 
       - name: Deploy to VPS
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.0.3
         env:
+          # Variables disponibles en el runner (se usarán para exportarlas por envs)
+          APP_NAME: ${{ env.APP_NAME }}
           FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
           BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
         with:
@@ -128,9 +139,16 @@ jobs:
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
           port: 22
-          envs: FRONTEND_IMAGE,BACKEND_IMAGE
+
+          # Variables que appleboy exporta dentro de la sesión SSH remota
+          envs: APP_NAME,FRONTEND_IMAGE,BACKEND_IMAGE
+
           script: |
             set -euo pipefail
+
+            : "${APP_NAME:?APP_NAME no está definido}"
+            : "${FRONTEND_IMAGE:?FRONTEND_IMAGE no está definido}"
+            : "${BACKEND_IMAGE:?BACKEND_IMAGE no está definido}"
 
             APP="${APP_NAME}"
             PR="${{ steps.ctx.outputs.pr }}"
@@ -139,11 +157,6 @@ jobs:
 
             mkdir -p ~/apps/${APP}/pr-${PR}
             cd ~/apps/${APP}/pr-${PR}
-
-            if [ -z "${FRONTEND_IMAGE:-}" ] || [ -z "${BACKEND_IMAGE:-}" ]; then
-              echo "ERROR: imágenes vacías"
-              exit 1
-            fi
 
             cat > .env <<EOF
             STACK=${STACK}
