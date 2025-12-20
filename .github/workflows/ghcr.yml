@@ -18,6 +18,7 @@ name: Build & Push Docker images to GHCR
 permissions:
   contents: read
   packages: write
+  pull-requests: write
 
 env:
   REGISTRY: ghcr.io
@@ -104,3 +105,13 @@ jobs:
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
+
+      - name: Compute ephemeral URL
+        id: envurl
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          BRANCH="${{ github.head_ref }}"
+          SAFE_BRANCH="${BRANCH//\//-}"
+          URL="https://staging-${{ env.APP_NAME }}-${SAFE_BRANCH}.preprod.hipstha.com"
+          echo "url=$URL" >> $GITHUB_OUTPUT
