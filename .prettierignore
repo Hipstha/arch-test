@@ -1,0 +1,16 @@
+node_modules
+dist
+build
+coverage
+.next
+out
+.vite
+.eslintcache
+.cache
+
+.env
+.env.*
+
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
