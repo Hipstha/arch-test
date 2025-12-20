@@ -123,6 +123,16 @@ jobs:
       # --------------------------------------------------
       # Deploy a VPS
       # --------------------------------------------------
+      - name: Debug VPS_HOST
+        run: |
+          if [ -z "${{ secrets.VPS_HOST }}" ]; then
+            echo "VPS_HOST está vacío"
+            exit 1
+          else
+            echo "VPS_HOST definido correctamente"
+          fi
+
+
       - name: Deploy to VPS
         if: github.event.action != 'closed'
         uses: appleboy/ssh-action@v1.0.3
