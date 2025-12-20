@@ -191,7 +191,7 @@ jobs:
             docker compose pull
             docker compose up -d
 
-            - name: Update PR description with ephemeral environment
+      - name: Update PR description with ephemeral environment
         if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         shell: bash
         env:
@@ -229,15 +229,11 @@ jobs:
 
           {end}"""
 
-          pattern = re.compile(
-              rf"{re.escape(start)}.*?{re.escape(end)}",
-              re.S
-          )
+          pattern = re.compile(rf"{re.escape(start)}.*?{re.escape(end)}", re.S)
 
           if pattern.search(body):
               print(pattern.sub(block, body))
           else:
-              # Si el template no tiene el bloque, lo añadimos al final
               if body and not body.endswith("\n"):
                   body += "\n"
               print(f"{body}\n\n## Ambiente efímero (auto-generado)\n\n{block}\n")
@@ -245,7 +241,6 @@ jobs:
           )"
 
                     gh pr edit "$PR_NUMBER" --body "$NEW_BODY"
-
 
       - name: Destroy on PR close
         if: github.event_name == 'pull_request' && github.event.action == 'closed'
