@@ -106,12 +106,87 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
 
-      - name: Compute ephemeral URL
-        id: envurl
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: |
-          BRANCH="${{ github.head_ref }}"
-          SAFE_BRANCH="${BRANCH//\//-}"
-          URL="https://staging-${{ env.APP_NAME }}-${SAFE_BRANCH}.preprod.hipstha.com"
-          echo "url=$URL" >> $GITHUB_OUTPUT
+      - name: Update PR description with ephemeral URL (PR + push)
+        uses: actions/github-script@v7
+        if: >
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && (
+            startsWith(github.ref_name, 'feature/') ||
+            startsWith(github.ref_name, 'bugifx/') ||
+            startsWith(github.ref_name, 'documentation/')
+          ))
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            const start = "<!-- EPHEMERAL_ENV_START -->";
+            const end = "<!-- EPHEMERAL_ENV_END -->";
+
+            // 1) Resolver branch según evento
+            const branch =
+              context.eventName === "pull_request"
+                ? context.payload.pull_request.head.ref
+                : context.ref.replace("refs/heads/", ""); // push
+
+            const safeBranch = branch.replace(/\//g, "-");
+
+            // 2) Resolver PR number
+            let pull_number;
+            if (context.eventName === "pull_request") {
+              pull_number = context.payload.pull_request.number;
+            } else {
+              // Busca PR abierto cuyo head sea "<owner>:<branch>"
+              const head = `${owner}:${branch}`;
+              const { data: prs } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: "open",
+                head,
+                per_page: 1
+              });
+
+              if (!prs.length) {
+                core.info(`No open PR found for head ${head}. Skipping.`);
+                return;
+              }
+              pull_number = prs[0].number;
+            }
+
+            // 3) Construir URL (ajusta aquí tu convención)
+            const appName = process.env.APP_NAME; // viene de env:
+            const url = `https://staging-${appName}-pr-${pull_number}.preprod.hipstha.com`;
+
+            // 4) Tag de imagen del build (ya lo calculaste en steps.meta)
+            const imageTag = "${{ steps.meta.outputs.tag }}";
+
+            // 5) Crear bloque a insertar/actualizar
+            const block = [
+              start,
+              "",
+              "### Ephemeral environment",
+              `- URL: ${url}`,
+              `- Image tag: \`${imageTag}\``,
+              `- Branch: \`${branch}\``,
+              "",
+              end
+            ].join("\n");
+
+            // 6) Leer body actual y reemplazar SOLO el bloque
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
+            const body = pr.body || "";
+
+            const startIdx = body.indexOf(start);
+            const endIdx = body.indexOf(end);
+
+            let newBody;
+            if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+              newBody = body.slice(0, startIdx) + block + body.slice(endIdx + end.length);
+            } else {
+              // si no existían marcadores, lo agrega al final
+              newBody = (body.trim() ? body.trim() + "\n\n" : "") + block + "\n";
+            }
+
+            await github.rest.pulls.update({ owner, repo, pull_number, body: newBody });
+            core.info(`Updated PR #${pull_number} with URL: ${url}`);
