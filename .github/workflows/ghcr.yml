@@ -20,6 +20,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  GH_TOKEN: ${{ github.token }}
   OWNER: ${{ github.repository_owner }}
   APP_NAME: arch-test
   FRONTEND_NAME: arch-front
