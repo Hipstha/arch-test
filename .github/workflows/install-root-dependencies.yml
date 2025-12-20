@@ -38,6 +38,9 @@ jobs:
           node-version: "22"
           cache: "npm"
 
+      - name: Installing first dependencies
+        run: npm ci
+
       - name: Installing projects dependencies
         run: npm run ci
 
@@ -51,6 +54,8 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run prettier:front
 
   prettier-back:
@@ -63,6 +68,8 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run prettier:back
 
   lint-front:
@@ -75,6 +82,8 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run lint:front
 
   lint-back:
@@ -87,6 +96,8 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run lint:back
 
   typecheck-front:
@@ -99,6 +110,8 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run typecheck:front
 
   typecheck-back:
@@ -111,4 +124,6 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+      - run: npm ci
+      - run: npm run ci
       - run: npm run typecheck:back
