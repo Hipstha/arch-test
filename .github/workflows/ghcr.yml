@@ -1,0 +1,106 @@
+name: Build & Push Docker images to GHCR 
+
+on:
+  pull_request:
+    branches: 
+      - "main"
+      - "feature/**"
+      - "bugifx/**"
+      - "documentation/**"
+    types: [opened, synchronize, reopened]
+  push:
+    branches: 
+      - "main"
+      - "feature/**"
+      - "bugifx/**"
+      - "documentation/**"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: ${{ github.repository_owner }}
+  APP_NAME: arch-test
+  FRONTEND_NAME: arch-front
+  BACKEND_NAME: arch-back
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    if: >
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && (
+        startsWith(github.head_ref, 'feature/') ||
+        startsWith(github.head_ref, 'bugifx/') ||
+        startsWith(github.head_ref, 'documentation/')
+      ))
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Normalize image owner to lowercase
+        id: owner
+        run: |
+          echo "owner=$(echo '${{ env.OWNER }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute tags
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          # PR => pr-<PR_NUMBER>-<SHORT_SHA>
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            TAG="pr-${PR_NUMBER}-${SHORT_SHA}"
+
+          # merge/push a main => preprod-<SHORT_SHA>
+          elif [ "${{ github.ref_name }}" = "main" ]; then
+            TAG="preprod-${SHORT_SHA}"
+
+          # push directo a feature/bugifx/documentation:
+          # Aquí no existe PR_NUMBER, así que hay que decidir un tag alternativo.
+          # (lo dejo estable y útil para debugging)
+          else
+            BRANCH="${{ github.ref_name }}"
+            # sanitiza: reemplaza / por -
+            SAFE_BRANCH="${BRANCH//\//-}"
+            TAG="branch-${SAFE_BRANCH}-${SHORT_SHA}"
+          fi
+
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
+
+      - name: Build & push FRONTEND
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ FRONTEND_NAME }}
+          file: ./${{ FRONTEND_NAME }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${{ steps.meta.outputs.tag }}
+
+      - name: Build & push BACKEND
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ BACKEND_NAME }}
+          file: ./${{ BACKEND_NAME }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${{ steps.meta.outputs.tag }}
