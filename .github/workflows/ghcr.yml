@@ -2,10 +2,18 @@ name: Build & Push Docker images to GHCR
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: 
+      - "main"
+      - "feature/**"
+      - "bugifx/**"
+      - "documentation/**"
     types: [opened, synchronize, reopened]
   push:
-    branches: [ main ]
+    branches: 
+      - "main"
+      - "feature/**"
+      - "bugifx/**"
+      - "documentation/**"
 
 permissions:
   contents: read
@@ -21,6 +29,14 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+
+    if: >
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && (
+        startsWith(github.head_ref, 'feature/') ||
+        startsWith(github.head_ref, 'bugifx/') ||
+        startsWith(github.head_ref, 'documentation/')
+      ))
 
     steps:
       - name: Checkout
@@ -48,14 +64,28 @@ jobs:
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
 
+          # PR => pr-<PR_NUMBER>-<SHORT_SHA>
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             PR_NUMBER="${{ github.event.pull_request.number }}"
-            echo "tag=pr-${PR_NUMBER}-${SHORT_SHA}" >> $GITHUB_OUTPUT
+            TAG="pr-${PR_NUMBER}-${SHORT_SHA}"
+
+          # merge/push a main => preprod-<SHORT_SHA>
+          elif [ "${{ github.ref_name }}" = "main" ]; then
+            TAG="preprod-${SHORT_SHA}"
+
+          # push directo a feature/bugifx/documentation:
+          # Aquí no existe PR_NUMBER, así que hay que decidir un tag alternativo.
+          # (lo dejo estable y útil para debugging)
           else
-            echo "tag=preprod-${SHORT_SHA}" >> $GITHUB_OUTPUT
+            BRANCH="${{ github.ref_name }}"
+            # sanitiza: reemplaza / por -
+            SAFE_BRANCH="${BRANCH//\//-}"
+            TAG="branch-${SAFE_BRANCH}-${SHORT_SHA}"
           fi
+
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
 
       - name: Build & push FRONTEND
         uses: docker/build-push-action@v6
