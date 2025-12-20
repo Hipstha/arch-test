@@ -108,10 +108,10 @@ jobs:
 
       - name: Compute ephemeral URL
         id: envurl
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         shell: bash
         run: |
           BRANCH="${{ github.head_ref }}"
           SAFE_BRANCH="${BRANCH//\//-}"
-          URL="https://staging-${{ env.APP_NAME }}-${SAFE_BRANCH}.preprod.hipstha.com"
+          URL="https://staging-${{ env.APP_NAME }}-pr-${SAFE_BRANCH}.preprod.hipstha.com"
           echo "url=$URL" >> $GITHUB_OUTPUT
