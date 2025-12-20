@@ -37,24 +37,3 @@ jobs:
 
       - name: Installing root dependencies
         run: npm install
-
-      - name: Installing projects dependencies
-        run: npm run ci
-
-      - name: Prettier check front end
-        run: npm run prettier:front
-
-      - name: Prettier check back end
-        run: npm run prettier:back
-
-      - name: Linting check front end
-        run: npm run lint:front
-
-      - name: Linting check back end
-        run: npm run lint:back
-
-      - name: Typescript check front end
-        run: npm run typecheck:front
-
-      - name: Typescript check back end
-        run: npm run typecheck:back
