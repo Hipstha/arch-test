@@ -1,13 +1,12 @@
-import './App.css'
-import HelloWorld from './components/core/hello-world/Index'
+import './App.css';
+import HelloWorld from './components/core/hello-world/Index';
 
 function App() {
-
   return (
     <>
       <HelloWorld />
     </>
-  )
+  );
 }
 
-export default App
+export default App;

@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - "bugifx/**"
+      - "documentation/**"
+
+jobs:
+  install-root:
+    name: Installing root dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install
+        run: npm ci
+
+  install-projects:
+    name: Installing projects dependencies
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Installing first dependencies
+        run: npm ci
+
+      - name: Installing projects dependencies
+        run: npm run ci
+
+  prettier-front:
+    name: Prettier check front end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run prettier:front
+
+  prettier-back:
+    name: Prettier check back end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run prettier:back
+
+  lint-front:
+    name: Linting check front end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run lint:front
+
+  lint-back:
+    name: Linting check back end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run lint:back
+
+  typecheck-front:
+    name: Typescript check front end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run typecheck:front
+
+  typecheck-back:
+    name: Typescript check back end
+    runs-on: ubuntu-latest
+    needs: install-root
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run ci
+      - run: npm run typecheck:back
