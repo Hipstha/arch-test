@@ -3,6 +3,8 @@ name: PR Ephemeral Environment (Build, Deploy, Destroy)
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -25,8 +27,13 @@ jobs:
     environment: arch-test
     runs-on: ubuntu-latest
 
+    # Corre para:
+    # - workflow_dispatch
+    # - pull_request (opened/synchronize/reopened/closed) pero filtrando ramas feature/bugfix/documentation para deploy
+    # - push a main (nuevo)
     if: >
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       (github.event_name == 'pull_request' && (
         github.event.action == 'closed' ||
         startsWith(github.head_ref, 'feature/') ||
@@ -40,57 +47,78 @@ jobs:
           echo "event=$GITHUB_EVENT_NAME"
           echo "action=${{ github.event.action }}"
           echo "ref=$GITHUB_REF"
+          echo "ref_name=${{ github.ref_name }}"
           echo "head_ref=${{ github.head_ref }}"
           echo "actor=$GITHUB_ACTOR"
 
       - name: Checkout
-        if: github.event.action != 'closed'
+        # En closed no hace falta checkout, sólo destroy.
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
         uses: actions/checkout@v4
 
-      - name: Resolve PR context
+      - name: Resolve deployment context
         id: ctx
-        if: github.event.action != 'closed'
+        # No necesitamos esto sólo en closed (destroy usa github.event.pull_request.number directo)
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
+          MODE=""
           SKIP="false"
+          PR=""
 
           if [ "${{ github.event_name }}" = "pull_request" ]; then
+            MODE="pr"
             PR="${{ github.event.pull_request.number }}"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" = "main" ]; then
+            MODE="main"
           else
+            # workflow_dispatch: si quieres forzar main, puedes hacerlo,
+            # o intentar asociar a PR abierto como ya hacías.
+            # Aquí lo dejamos: si hay PR abierto en la rama desde la que se disparó, usa modo PR; si no, SKIP.
             BRANCH="${{ github.ref_name }}"
-            PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)
-            if [ -z "${PR:-}" ]; then
+            PR="$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)"
+            if [ -n "${PR:-}" ]; then
+              MODE="pr"
+            else
               echo "No open PR found for branch '$BRANCH' (workflow_dispatch). Skipping build/deploy."
               SKIP="true"
-              PR=""
             fi
           fi
 
+          STACK=""
+          HOSTNAME=""
+
           if [ "$SKIP" = "false" ]; then
-            STACK="${APP_NAME}-pr-${PR}"
-            HOSTNAME="staging-${APP_NAME}-pr-${PR}.preprod.hipstha.com"
-          else
-            STACK=""
-            HOSTNAME=""
+            if [ "$MODE" = "pr" ]; then
+              STACK="${APP_NAME}-pr-${PR}"
+              HOSTNAME="staging-${APP_NAME}-pr-${PR}.preprod.hipstha.com"
+            elif [ "$MODE" = "main" ]; then
+              STACK="${APP_NAME}-preprod"
+              HOSTNAME="staging-${APP_NAME}.preprod.hipstha.com"
+            else
+              echo "Unknown MODE='$MODE'"
+              exit 1
+            fi
           fi
 
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
           echo "stack=$STACK" >> "$GITHUB_OUTPUT"
           echo "hostname=$HOSTNAME" >> "$GITHUB_OUTPUT"
 
       - name: Normalize owner
+        if: steps.ctx.outputs.skip != 'true'
         id: owner
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         run: |
           echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Login to GHCR
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        if: steps.ctx.outputs.skip != 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -98,12 +126,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & push images
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        if: steps.ctx.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
 
-          TAG="pr-${{ steps.ctx.outputs.pr }}-${GITHUB_SHA::7}"
+          # TAG distinto para PR vs main
+          if [ "${{ steps.ctx.outputs.mode }}" = "pr" ]; then
+            TAG="pr-${{ steps.ctx.outputs.pr }}-${GITHUB_SHA::7}"
+          else
+            TAG="main-${GITHUB_SHA::7}"
+          fi
 
           FRONTEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${APP_NAME}-frontend:${TAG}"
           BACKEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${APP_NAME}-backend:${TAG}"
@@ -118,7 +151,7 @@ jobs:
           docker push "$BACKEND_IMAGE"
 
       - name: Verify VPS_HOST
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        if: steps.ctx.outputs.skip != 'true'
         run: |
           if [ -z "${{ secrets.VPS_HOST }}" ]; then
             echo "VPS_HOST está vacío"
@@ -127,7 +160,7 @@ jobs:
           echo "VPS_HOST OK"
 
       - name: Deploy to VPS
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        if: steps.ctx.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.0.3
         env:
           APP_NAME: ${{ env.APP_NAME }}
@@ -146,13 +179,22 @@ jobs:
             : "${FRONTEND_IMAGE:?FRONTEND_IMAGE no está definido}"
             : "${BACKEND_IMAGE:?BACKEND_IMAGE no está definido}"
 
-            APP="${APP_NAME}"
-            PR="${{ steps.ctx.outputs.pr }}"
             STACK="${{ steps.ctx.outputs.stack }}"
             HOSTNAME="${{ steps.ctx.outputs.hostname }}"
+            MODE="${{ steps.ctx.outputs.mode }}"
+            PR="${{ steps.ctx.outputs.pr }}"
 
-            mkdir -p ~/apps/${APP}/pr-${PR}
-            cd ~/apps/${APP}/pr-${PR}
+            APP="${APP_NAME}"
+
+            if [ "$MODE" = "pr" ]; then
+              DIR=~/apps/${APP}/pr-${PR}
+            else
+              # main/preprod
+              DIR=~/apps/${APP}/preprod
+            fi
+
+            mkdir -p "$DIR"
+            cd "$DIR"
 
             cat > .env <<EOF
             STACK=${STACK}
@@ -192,7 +234,8 @@ jobs:
             docker compose up -d
 
       - name: Update PR description with ephemeral environment
-        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        # Sólo aplica a PR y cuando no sea closed
+        if: github.event_name == 'pull_request' && github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,7 +283,7 @@ jobs:
           PY
           )"
 
-                    gh pr edit "$PR_NUMBER" --body "$NEW_BODY"
+          gh pr edit "$PR_NUMBER" --body "$NEW_BODY"
 
       - name: Destroy on PR close
         if: github.event_name == 'pull_request' && github.event.action == 'closed'
