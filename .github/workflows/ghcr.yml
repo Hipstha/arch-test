@@ -3,11 +3,7 @@ name: PR Ephemeral Environment (Build, Deploy, Destroy)
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
-  push:
-    branches:
-      - "feature/**"
-      - "bugifx/**"
-      - "documentation/**"
+  workflow_dispatch:
 
 concurrency:
   group: pr-ephemeral-${{ github.event.pull_request.number || github.ref_name }}
@@ -19,136 +15,138 @@ permissions:
   pull-requests: write
 
 env:
-  REGISTRY: ghcr.io
-  GH_TOKEN: ${{ github.token }}
-  OWNER: ${{ github.repository_owner }}
   APP_NAME: arch-test
   FRONTEND_NAME: arch-front
   BACKEND_NAME: arch-back
 
 jobs:
   deploy:
-      environment: arch-test
-      runs-on: ubuntu-latest
-      steps:
-        - run: echo "ok"
-
-  pr-ephemeral:
+    name: deploy
+    environment: arch-test
     runs-on: ubuntu-latest
 
     if: >
+      github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && (
         github.event.action == 'closed' ||
         startsWith(github.head_ref, 'feature/') ||
-        startsWith(github.head_ref, 'bugifx/') ||
+        startsWith(github.head_ref, 'bugfix/') ||
         startsWith(github.head_ref, 'documentation/')
-      )) ||
-      (github.event_name == 'push' && (
-        startsWith(github.ref_name, 'feature/') ||
-        startsWith(github.ref_name, 'bugifx/') ||
-        startsWith(github.ref_name, 'documentation/')
       ))
 
     steps:
-      # --------------------------------------------------
-      # Checkout (solo si no es destroy)
-      # --------------------------------------------------
+      - name: Debug context
+        run: |
+          echo "event=$GITHUB_EVENT_NAME"
+          echo "action=${{ github.event.action }}"
+          echo "ref=$GITHUB_REF"
+          echo "head_ref=${{ github.head_ref }}"
+          echo "actor=$GITHUB_ACTOR"
+
       - name: Checkout
         if: github.event.action != 'closed'
         uses: actions/checkout@v4
 
-      # --------------------------------------------------
-      # Resolver contexto: branch + PR number
-      # --------------------------------------------------
       - name: Resolve PR context
         id: ctx
         if: github.event.action != 'closed'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+
+          SKIP="false"
+
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BRANCH="${{ github.head_ref }}"
             PR="${{ github.event.pull_request.number }}"
           else
             BRANCH="${{ github.ref_name }}"
-            PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number')
-            if [ -z "$PR" ]; then
-              echo "No open PR for branch $BRANCH. Skipping."
-              exit 0
+            PR=$(gh pr list --state open --head "$BRANCH" --json number -q '.[0].number' || true)
+            if [ -z "${PR:-}" ]; then
+              echo "No open PR found for branch '$BRANCH' (workflow_dispatch). Skipping build/deploy."
+              SKIP="true"
+              PR=""
             fi
           fi
 
-          SLUG=$(echo "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9]+#-#g' | sed -E 's#(^-|-$)##g' | cut -c1-50)
-          STACK="${{ env.APP_NAME }}-pr-${PR}"
-          HOSTNAME="staging-${{ env.APP_NAME }}-pr-${PR}.preprod.hipstha.com"
+          if [ "$SKIP" = "false" ]; then
+            STACK="${APP_NAME}-pr-${PR}"
+            HOSTNAME="staging-${APP_NAME}-pr-${PR}.preprod.hipstha.com"
+          else
+            STACK=""
+            HOSTNAME=""
+          fi
 
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
-          echo "pr=$PR" >> $GITHUB_OUTPUT
-          echo "slug=$SLUG" >> $GITHUB_OUTPUT
-          echo "stack=$STACK" >> $GITHUB_OUTPUT
-          echo "hostname=$HOSTNAME" >> $GITHUB_OUTPUT
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          echo "stack=$STACK" >> "$GITHUB_OUTPUT"
+          echo "hostname=$HOSTNAME" >> "$GITHUB_OUTPUT"
 
-      # --------------------------------------------------
-      # Login GHCR
-      # --------------------------------------------------
       - name: Normalize owner
-        if: github.event.action != 'closed'
         id: owner
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         run: |
-          echo "owner=$(echo '${{ env.OWNER }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+          echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Login to GHCR
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # --------------------------------------------------
-      # Build & Push imágenes
-      # --------------------------------------------------
       - name: Build & push images
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         shell: bash
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          TAG="pr-${{ steps.ctx.outputs.pr }}-${SHORT_SHA}"
+          set -euo pipefail
 
-          FRONTEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-frontend:${TAG}"
-          BACKEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${{ env.APP_NAME }}-backend:${TAG}"
+          TAG="pr-${{ steps.ctx.outputs.pr }}-${GITHUB_SHA::7}"
 
-          docker build -t "$FRONTEND_IMAGE" -f ./${{ env.FRONTEND_NAME }}/Dockerfile ./${{ env.FRONTEND_NAME }}
-          docker build -t "$BACKEND_IMAGE" -f ./${{ env.BACKEND_NAME }}/Dockerfile ./${{ env.BACKEND_NAME }}
+          FRONTEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${APP_NAME}-frontend:${TAG}"
+          BACKEND_IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${APP_NAME}-backend:${TAG}"
+
+          echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> "$GITHUB_ENV"
+          echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> "$GITHUB_ENV"
+
+          docker build -t "$FRONTEND_IMAGE" -f "./${FRONTEND_NAME}/Dockerfile" "./${FRONTEND_NAME}"
+          docker build -t "$BACKEND_IMAGE" -f "./${BACKEND_NAME}/Dockerfile" "./${BACKEND_NAME}"
 
           docker push "$FRONTEND_IMAGE"
           docker push "$BACKEND_IMAGE"
 
-          echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> $GITHUB_ENV
-          echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> $GITHUB_ENV
-
-      # --------------------------------------------------
-      # Deploy a VPS
-      # --------------------------------------------------
-      - name: Debug VPS_HOST
+      - name: Verify VPS_HOST
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         run: |
           if [ -z "${{ secrets.VPS_HOST }}" ]; then
             echo "VPS_HOST está vacío"
             exit 1
-          else
-            echo "VPS_HOST definido correctamente"
           fi
-
+          echo "VPS_HOST OK"
 
       - name: Deploy to VPS
-        if: github.event.action != 'closed'
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          APP_NAME: ${{ env.APP_NAME }}
+          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
+          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          envs: APP_NAME,FRONTEND_IMAGE,BACKEND_IMAGE
           script: |
-            set -e
-            APP="${{ env.APP_NAME }}"
+            set -euo pipefail
+
+            : "${APP_NAME:?APP_NAME no está definido}"
+            : "${FRONTEND_IMAGE:?FRONTEND_IMAGE no está definido}"
+            : "${BACKEND_IMAGE:?BACKEND_IMAGE no está definido}"
+
+            APP="${APP_NAME}"
             PR="${{ steps.ctx.outputs.pr }}"
             STACK="${{ steps.ctx.outputs.stack }}"
             HOSTNAME="${{ steps.ctx.outputs.hostname }}"
@@ -193,97 +191,71 @@ jobs:
             docker compose pull
             docker compose up -d
 
-      # --------------------------------------------------
-      # Destroy ambiente al cerrar PR
-      # --------------------------------------------------
-      - name: Destroy environment on PR close
+      - name: Update PR description with ephemeral environment
+        if: github.event.action != 'closed' && steps.ctx.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.ctx.outputs.pr }}
+          HOSTNAME: ${{ steps.ctx.outputs.hostname }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${PR_NUMBER:-}" ] || [ -z "${HOSTNAME:-}" ]; then
+            echo "PR_NUMBER o HOSTNAME vacío; no se edita el PR."
+            exit 0
+          fi
+
+          URL="https://${HOSTNAME}"
+          START="<!-- EPHEMERAL_ENV_START -->"
+          END="<!-- EPHEMERAL_ENV_END -->"
+
+          CURRENT_BODY="$(gh pr view "$PR_NUMBER" --json body -q .body)"
+
+          export CURRENT_BODY URL START END
+
+          NEW_BODY="$(python3 - <<'PY'
+          import os, re
+
+          body = os.environ.get("CURRENT_BODY", "")
+          url = os.environ["URL"]
+          start = os.environ["START"]
+          end = os.environ["END"]
+
+          block = f"""{start}
+
+          **Ephemeral environment ready:**
+          - 🔗 {url}
+
+          {end}"""
+
+          pattern = re.compile(rf"{re.escape(start)}.*?{re.escape(end)}", re.S)
+
+          if pattern.search(body):
+              print(pattern.sub(block, body))
+          else:
+              if body and not body.endswith("\n"):
+                  body += "\n"
+              print(f"{body}\n\n## Ambiente efímero (auto-generado)\n\n{block}\n")
+          PY
+          )"
+
+                    gh pr edit "$PR_NUMBER" --body "$NEW_BODY"
+
+      - name: Destroy on PR close
         if: github.event_name == 'pull_request' && github.event.action == 'closed'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPS_HOST }}
           username: deploy
           key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
           script: |
-            APP="${{ env.APP_NAME }}"
-            PR="${{ github.event.pull_request.number }}"
-            DIR=~/apps/${APP}/pr-${PR}
+            set -euo pipefail
+            DIR=~/apps/${APP_NAME}/pr-${{ github.event.pull_request.number }}
 
             if [ -d "$DIR" ]; then
               cd "$DIR"
               docker compose down --remove-orphans || true
-              cd ~
               rm -rf "$DIR"
             fi
-
-      # --------------------------------------------------
-      # Borrar imágenes GHCR del PR
-      # --------------------------------------------------
-      - name: Delete GHCR images for closed PR
-        if: github.event_name == 'pull_request' && github.event.action == 'closed'
-        uses: actions/github-script@v7
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const owner = context.repo.owner.toLowerCase();
-            const pr = context.payload.pull_request.number;
-            const app = process.env.APP_NAME;
-
-            const images = [`${app}-frontend`, `${app}-backend`];
-
-            for (const image of images) {
-              const { data: versions } =
-                await github.rest.packages.getAllPackageVersionsForPackageOwnedByUser({
-                  package_type: "container",
-                  package_name: image,
-                  username: owner,
-                  per_page: 100
-                });
-
-              for (const v of versions) {
-                const tags = v.metadata?.container?.tags || [];
-                if (tags.some(t => t.startsWith(`pr-${pr}-`))) {
-                  await github.rest.packages.deletePackageVersionForUser({
-                    package_type: "container",
-                    package_name: image,
-                    username: owner,
-                    package_version_id: v.id
-                  });
-                }
-              }
-            }
-
-      # --------------------------------------------------
-      # Marcar PR como destruido
-      # --------------------------------------------------
-      - name: Update PR description (destroyed)
-        if: github.event_name == 'pull_request' && github.event.action == 'closed'
-        uses: actions/github-script@v7
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const pull_number = context.payload.pull_request.number;
-
-            const start = "<!-- EPHEMERAL_ENV_START -->";
-            const end = "<!-- EPHEMERAL_ENV_END -->";
-
-            const block = [
-              start,
-              "",
-              "### Ephemeral environment",
-              "🧹 **Destroyed (PR closed)**",
-              "",
-              end
-            ].join("\n");
-
-            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
-            const body = pr.body || "";
-
-            const s = body.indexOf(start);
-            const e = body.indexOf(end);
-
-            if (s !== -1 && e !== -1 && e > s) {
-              const newBody = body.slice(0, s) + block + body.slice(e + end.length);
-              await github.rest.pulls.update({ owner, repo, pull_number, body: newBody });
-            }
